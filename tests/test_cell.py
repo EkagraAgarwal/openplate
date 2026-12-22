@@ -368,3 +368,28 @@ def test_march_terminal_effect_fades_and_mass_balance():
     assert m.thickness_um.mean() == pytest.approx(
         float(__import__("platesim.core.constants", fromlist=["thickness_um"])
               .thickness_um(12.0, 3600.0)), rel=0.05)
+
+
+def test_seed_and_deposit_conduct_in_parallel():
+    from platesim.cell.solver import deposit_sheet_resistance
+    rho, R0 = 1.7e-6, 0.1
+    dep = np.array([0.0, 0.5, 20.0])
+    np.testing.assert_allclose(deposit_sheet_resistance(R0, dep, rho),
+                               1.0 / (1.0 / R0 + dep * 1e-4 / rho), rtol=1e-12)
+    # the physical seed thickness (0.25 um at 0.1 ohm/sq = 1.5x bulk resistivity) is only reported
+    kw = dict(hours=0.2, n_stages=1, seed_R_sq0=R0)
+    a = march_cell(CellGeometry(), Bath(), I_TEST, **kw)
+    b = march_cell(CellGeometry(), Bath(), I_TEST, seed_t_um=0.25, **kw)
+    np.testing.assert_array_equal(a.R_s_ohm_sq, b.R_s_ohm_sq)
+    assert b.seed_t_um == 0.25 and a.seed_t_um == pytest.approx(0.17)
+
+
+def test_uniformity_mean_is_an_area_mean():
+    from platesim.cell.solver import _uniformity
+    x = np.linspace(-1.0, 1.0, 41)
+    X, Z = np.meshgrid(x, x)
+    j = 1.0 + X ** 8 + Z ** 8                         # rim-loaded; exact area mean 1 + 2/9
+    exact = 1.0 + 2.0 / 9.0
+    assert _uniformity(j, 1.0, 1.0)["j_mean"] == pytest.approx(exact, rel=5e-3)
+    assert abs(j.mean() - exact) > 5 * abs(_uniformity(j, 1.0, 1.0)["j_mean"] - exact)
+    assert _uniformity(np.full((41, 41), 3.0), 1.0, 1.0)["std_over_mean"] == pytest.approx(0.0, abs=1e-12)

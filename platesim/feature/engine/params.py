@@ -308,6 +308,14 @@ class Params:
     #       exact for the discrete resistance chain (2nd order in the front position instead of 1st).
     #       See fields.StepGeom for the small-cell rule and the documented approximations.
     interface: str = "diffuse"                 # 'diffuse' | 'sharp'
+
+    # ---- reversible Cu kinetics (OFF by default, bit-identical).  The legacy forward current is the
+    # cathodic Tafel branch alone, i = ct ci(eta).  With i0_u = 2 mA/cm2 that fails for additive-free
+    # baths at local currents below ~10 i0: the charge-transfer resistance there is RT/(2F i0), not the
+    # larger Tafel value RT/(alpha F i), so Tafel walls look too sluggish and a fill looks too conformal.
+    #   True : i = ct ci(eta) - i0_mix exp(alpha_a f eta), i0_mix = (1-theta) i0_u + theta i0_s.
+    #          alpha_c + alpha_a = 2 makes i = 0 fall exactly on the Nernst shift (RT/2F) ln(ct).
+    back_reaction: bool = False
     # ---- numerics
     eps_fac: float = 1.2                       # interface half-width eps = eps_fac * dx
     n_active_eps: float = 3.5                  # solve where psi > -n_active_eps * eps
@@ -431,6 +439,12 @@ def derive(p: Params, T_C: float) -> Phys:
         raise ValueError(f"bubble_contact_deg must be in [0, 180], got {p.bubble_contact_deg!r}")
     if p.bubble_max < 0:
         raise ValueError(f"bubble_max must be >= 0, got {p.bubble_max!r}")
+    if p.back_reaction:
+        if p.transport == "tertiary" or p.interface == "sharp":
+            raise ValueError("back_reaction needs transport='enhanced' and interface='diffuse'")
+        if abs(p.alpha_u + p.alpha_a - 2.0) > 1e-9 or abs(p.alpha_s + p.alpha_a - 2.0) > 1e-9:
+            raise ValueError("back_reaction needs alpha_u + alpha_a = alpha_s + alpha_a = 2 "
+                             "(otherwise i = 0 does not coincide with the Nernst potential)")
     if p.gamma_cu_J_m2 < 0.0:
         raise ValueError(f"gamma_cu_J_m2 must be >= 0, got {p.gamma_cu_J_m2!r}")
     if p.activity not in ("ideal", "davies", "bdot"):

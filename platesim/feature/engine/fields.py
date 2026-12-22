@@ -1025,6 +1025,14 @@ class Kinetics:
         gs = ph.i0_s * accel * np.exp(np.clip(-p.alpha_s * self.f * eta, -60, 60))
         return gu, gs
 
+    def back(self, eta, th, accel):
+        """Anodic (dissolution) part of the forward-phase Butler-Volmer rate and its d/deta, A/cm2
+        (Params.back_reaction).  Same exchange current as `cath`; solid Cu has unit activity, so there
+        is no concentration factor."""
+        ph, p = self.ph, self.p
+        b = ((1 - th) * ph.i0_u + th * ph.i0_s) * accel * np.exp(np.clip(p.alpha_a * self.f * eta, -60, 60))
+        return b, p.alpha_a * self.f * b
+
     def anod(self, eta):
         a = self.ph.i0_a * np.exp(np.clip(self.p.alpha_a * self.f * eta, -60, 60))
         return a, self.p.alpha_a * self.f * a        # (i_a, d i_a / d eta)
@@ -1078,6 +1086,17 @@ def scalar_V_cathodic(kin, w, ct, th, acc, phi, I_t, V0=None, lo=-4.0, hi=2.0, e
     legacy expression untouched."""
     p = kin.p
     f_ = kin.f
+    if p.back_reaction:
+        # net current can change sign, so ln I is not available; g is monotone decreasing in V
+        def net(V):
+            eta = V - phi if eta_gt is None else V - phi - eta_gt
+            gu, gs = kin.cath(eta, acc)
+            return float(np.dot(w, ct * ((1 - th) * gu + th * gs) - kin.back(eta, th, acc)[0])) - I_t
+        if net(lo) < 0:
+            return lo
+        if net(hi) > 0:
+            return hi
+        return brentq(net, lo, hi, xtol=1e-13, rtol=1e-13, maxiter=200)
     lnT = np.log(I_t)
     V = -0.2 if V0 is None else float(np.clip(V0, lo, hi))
     a = i_ghost
@@ -1160,6 +1179,9 @@ def newton_potential(geo, cs, kin, w, ct, th, acc, V0, phi0, I_t, galvano, anodi
             # ghost-fluid: the transported interface rate is ci/(1 + a ci) with d/deta -> di/(1+a ci)^2
             fac = 1.0 / (1.0 + a * ci)
             ci, di = ci * fac, di * fac * fac
+        if kin.p.back_reaction:
+            b, db = kin.back(eta, th, acc)
+            return ct * ci - b, di + db
         return ct * ci, di
 
     if galvano:
@@ -1169,7 +1191,7 @@ def newton_potential(geo, cs, kin, w, ct, th, acc, V0, phi0, I_t, galvano, anodi
             s = np.dot(w, np.exp(np.clip(-kin.p.alpha_a * kin.f * phi, -60, 60)))
             V = np.log(I_t / (ph.i0_a * s + 1e-300)) / (kin.p.alpha_a * kin.f)
         else:
-            V = scalar_V_cathodic(kin, w, ct, th, acc, phi, I_t, V0=V0, i_ghost=i_ghost)
+            V = scalar_V_cathodic(kin, w, ct, th, acc, phi, I_t, V0=V0, eta_gt=shift, i_ghost=i_ghost)
     for it in range(maxit):
         eta = V - phi if shift is None else V - phi - shift
         I, q0 = current(eta)
@@ -1599,10 +1621,17 @@ class StepSolver:
                 rhs_c = rhs_c + self.adv_bc
             if self.tvd_faces is not None:                    # limited (MUSCL) face values, deferred
                 rhs_c = rhs_c - self.TVD_OMEGA * geo.tvd_correction(ct, *self.tvd_faces)
+            i_back = 0.0
+            if p.back_reaction:                               # dissolved Cu returns to the electrolyte
+                eta_b = V_new - phi_new if self.eta_gt is None else V_new - phi_new - self.eta_gt
+                i_back = kin.back(eta_b, thk, acc_k)[0]
+                rhs_c = rhs_c + p.efficiency * duty_f * w * i_back / (2 * F * p.c_bulk)
             ct_new = np.clip(self.cs_c.solve(extra, rhs_c), 0.0, 3.0)
             if self.ghost_a is not None:
                 diag['bal'] = (np.dot(w * ci * self._ghost(ci), ct_new) / ctrl['I_t'] - 1.0) \
                     if galvano else 0.0
+            elif p.back_reaction:
+                diag['bal'] = (np.dot(w, ci * ct_new - i_back) / ctrl['I_t'] - 1.0) if galvano else 0.0
             else:
                 diag['bal'] = (np.dot(w * ci, ct_new) / ctrl['I_t'] - 1.0) if galvano else 0.0
             lev_t = lev_new
@@ -1795,6 +1824,8 @@ class StepSolver:
         gu, gs = kin.cath(eta_k, acc_f)
         ci = (1 - thk_f) * gu + thk_f * gs
         i_f = ct_r * ci                            # forward cathodic current density per cell (A/cm2)
+        if p.back_reaction:                        # net rate; < 0 = local dissolution.  The suppressor
+            i_f = i_f - kin.back(eta_k, thk_f, acc_f)[0]     # burial rate keeps the gross forward rate.
         if self.ghost_a is not None:
             # C4: i_f is reported at the INTERFACE (the node value rejected by the ghost-fluid factor),
             # so sum(w i_f) is the transported interface current that the sink actually consumes (and
@@ -1836,7 +1867,10 @@ class StepSolver:
             V = ctrl['V_set']
         eta = V - phi if self.eta_gt is None else V - phi - self.eta_gt
         gu, gs = self.kin.cath(eta, acc)
-        return V, phi, ct * ((1 - th) * gu + th * gs), 0
+        i = ct * ((1 - th) * gu + th * gs)
+        if self.p.back_reaction:
+            i = i - self.kin.back(eta, th, acc)[0]
+        return V, phi, i, 0
 
     def _rev_nonohmic(self, w, I_ta):
         ph, p = self.ph, self.p

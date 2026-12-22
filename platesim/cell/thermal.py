@@ -575,8 +575,8 @@ def temperature_rise_report(
     """Per-run temperature-rise record (lumped model + optional 2-D section).
 
     Heating is ``I_A * V_cell`` (or ``I_A**2 * R_ohm`` when ``V_cell`` is None).
-    The lumped result is reported as the steady rise, the rise after ``hours``
-    (closed form, exact) and its RK4 cross-check, plus the thermal time constant.
+    The lumped result is reported as the steady rise above ambient, the change from the
+    start temperature ``T0_C`` after ``hours`` (closed form, exact) and its RK4 cross-check, plus the thermal time constant.
     The bath properties are then re-evaluated at ``T0_C + dT_end`` with
     ``bath_property_shift`` so the run can log "dT = x K, kappa +y %".
 
@@ -592,10 +592,11 @@ def temperature_rise_report(
                           C_J_K=C_J_K, T0_C=T0_C, T_inf_C=T_inf_C)
 
     t_s = float(hours) * 3600.0
-    dT_end = lt.dT_at(t_s) if t_s > 0.0 else 0.0
+    # rise above the START temperature (dT_at is above ambient; the two differ when T_inf != T0)
+    dT_end = float(lt.T_analytic(t_s)) - lt.T0_C if t_s > 0.0 else 0.0
     _, T_rk4 = lt.T_history(t_s, n_steps=max(1, int(min(2000, max(50, t_s / 5.0))))) \
         if t_s > 0.0 else (None, np.array([lt.T0_C]))
-    dT_rk4 = float(T_rk4[-1]) - lt.T_inf_C
+    dT_rk4 = float(T_rk4[-1]) - lt.T0_C
 
     rep = {
         "model": "lumped_newton_cooling",
