@@ -62,3 +62,9 @@ def test_default_is_off_and_unsupported_combinations_raise():
     for bad in (dict(transport="tertiary"), dict(interface="sharp"), dict(alpha_a=1.0)):
         with pytest.raises(ValueError, match="back_reaction"):
             derive(Params(back_reaction=True, **bad), 22.0)
+
+
+def test_3d_engine_refuses_the_switch_instead_of_ignoring_it():
+    from platesim.tile3d.fields import FieldSolver
+    with pytest.raises(ValueError, match="2-D trench engine"):
+        FieldSolver(Params(suppressor=False, back_reaction=True))
