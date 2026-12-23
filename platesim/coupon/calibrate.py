@@ -170,6 +170,13 @@ def u_from_theta(theta: dict, free: list[str]) -> np.ndarray:
     return np.asarray(out, float)
 
 
+def _theta_value(theta: dict, name: str) -> float:
+    """Value of a free parameter; the fitted angle flow_dir_deg is stored as theta['flow_dir']."""
+    if name == "flow_dir_deg":
+        return flow_dir_deg(theta.get("flow_dir", "+x"))
+    return float(theta[name])
+
+
 def _prior_residual(name: str, x: float, scale: float) -> float:
     spec = COUPON_SPECS[name]
     p = spec.get("prior")
@@ -204,7 +211,10 @@ def predict_table(theta: dict, runs: list[dict] | None = None,
                   resolution: str = "coarse") -> tuple[list[dict], list[dict]]:
     """Residual table rows for (a) DOE means and (b) SEM position points.
 
-    DOE rows are mean-thickness predictions; SEM rows are bilinear point
+    DOE rows compare actual_um with the prediction averaged over the run's `read_points`
+    ([[x_cm, y_cm], ...], centred frame) when the run records them, else with the coupon
+    mean.  The mean is only right for a whole-coupon measurement such as weighing: a
+    reading at the centre is thinner than the mean because the rim plates thicker.  SEM rows are bilinear point
     predictions on the run's thickness map (runs 1/2 maps already simulated for
     the DOE rows, so the points ride on the same solve).
     """
@@ -216,12 +226,14 @@ def predict_table(theta: dict, runs: list[dict] | None = None,
         sim = simulate_run(r, theta, resolution=resolution, bath=bath)
         sims[r["id"]] = sim
         meas = float(r["actual_um"])
-        pred = float(sim["mean_thickness_um"])
+        at_points = "read_mean_um" in sim
+        pred = float(sim["read_mean_um"] if at_points else sim["mean_thickness_um"])
         doe_rows.append({
             "source": "doe", "id": r["id"], "label": f"run {r['id']}",
             "setup": r.get("setup"), "j_mA_cm2": r["j_mA_cm2"],
             "t_min": r["t_min"], "stir_pct": r.get("stir_pct"),
             "measured_um": meas, "predicted_um": pred, "residual_um": meas - pred,
+            "compared_with": "read_points" if at_points else "coupon_mean",
         })
     sem_rows: list[dict] = []
     for pt in sem_points:
@@ -322,7 +334,7 @@ def calibrate_joint(runs: list[dict] | None = None,
                                                bath=bath, resolution=resolution)
             sigma = max(float(theta["sigma_um"]), DATA_SIGMA_FLOOR)
             f = np.asarray(_data_residuals(doe_rows, sem_rows, sigma) +
-                           [_prior_residual(n, float(theta[n]), prior_scale) for n in free],
+                           [_prior_residual(n, _theta_value(theta, n), prior_scale) for n in free],
                            dtype=float)
         except _BudgetExceeded:
             raise
@@ -403,7 +415,7 @@ def calibrate_joint(runs: list[dict] | None = None,
                                            bath=bath, resolution=resolution)
         sigma = max(float(theta_fit["sigma_um"]), DATA_SIGMA_FLOOR)
         f = np.asarray(_data_residuals(doe_rows, sem_rows, sigma) +
-                       [_prior_residual(n, float(theta_fit[n]), prior_scale) for n in free])
+                       [_prior_residual(n, _theta_value(theta_fit, n), prior_scale) for n in free])
         cost = 0.5 * float(f @ f)
     residuals = doe_rows + sem_rows
 
@@ -419,8 +431,7 @@ def calibrate_joint(runs: list[dict] | None = None,
                 std_u = np.sqrt(np.clip(np.diag(cov), 0.0, None))
                 std = {}
                 for k, name in enumerate(free):
-                    x = theta_fit["flow_dir"] if name == "flow_dir_deg" else theta_fit[name]
-                    std[name] = abs(_dx_du(name, float(x))) * float(std_u[k])
+                    std[name] = abs(_dx_du(name, _theta_value(theta_fit, name))) * float(std_u[k])
         except _BudgetExceeded:
             budget_hit = True
         except Exception:
@@ -478,6 +489,8 @@ def calibrate_joint(runs: list[dict] | None = None,
         "assumptions": [
             "joint MAP: data residuals (DOE means + SEM points) / sigma_um + weak priors "
             "from efficiency.PARAM_SPECS where names are shared [C]",
+            "runs without read_points are compared with the coupon MEAN, which is right for "
+            "weighing but biased for an SEM reading at one or a few spots [J]",
             "SEM top_right corner excluded (anomalous/likely shorted) [M]",
             "Oct 7 corner points assigned to run 1 (j 9, base) per sem_measurements "
             "run_id_guess [M]",

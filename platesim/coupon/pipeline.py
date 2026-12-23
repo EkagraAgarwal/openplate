@@ -381,7 +381,9 @@ def simulate_run(run: dict, theta: dict | None = None, resolution: str = "coarse
                  march: bool | dict = False) -> dict:
     """One coupled simulation: flow -> cell -> efficiency.
 
-    run: {j_mA_cm2, t_min, stir_pct, setup, T_C?} (+ optional id for SEM points).
+    run: {j_mA_cm2, t_min, stir_pct, setup, T_C?} (+ optional id for SEM points;
+        optional read_points [[x_cm, y_cm], ...] in the centred frame, y up: where the
+        thickness was read, reported as read_points / read_mean_um).
     theta: see DEFAULT_THETA; missing keys fall back to the defaults.
     pr: optional pulse-reverse waveform {'t_f_ms', 't_r_ms', 't_off_ms', 'rr'} for the
         NET current (F3, see cell.solver.solve_cell); None keeps the DC solve.
@@ -610,6 +612,17 @@ def simulate_run(run: dict, theta: dict | None = None, resolution: str = "coarse
         "warnings": warnings,
         "assumptions": list(ASSUMPTIONS),
     }
+    if run.get("read_points"):
+        f_read = _sampler(x_cm, z_cm - geom.coupon_center_z, th_grid)
+        reads = []
+        for px, py in run["read_points"]:
+            if abs(float(px)) > half_w + 1e-9 or abs(float(py)) > half_h + 1e-9:
+                raise ValueError(f"read_points ({px!r}, {py!r}) cm lies outside the coupon face "
+                                 f"(+-{half_w:g}, +-{half_h:g} cm)")
+            reads.append({"x_cm": float(px), "y_cm": float(py),
+                          "predicted_um": float(f_read(float(px), float(py)))})
+        out["read_points"] = reads
+        out["read_mean_um"] = float(np.mean([r["predicted_um"] for r in reads]))
     if pr is not None:
         out["pr"] = dict(pr)
     if march_info is not None:

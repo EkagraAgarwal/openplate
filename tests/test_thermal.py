@@ -238,3 +238,14 @@ def test_report_i2r_and_2d_section():
     assert short["dT_end_K"] < long["dT_end_K"] < long["dT_steady_K"]
     with pytest.raises(ValueError):
         th.temperature_rise_report(0.5, 2.0, 1.0, -1.0)
+
+
+def test_report_end_temperature_when_the_room_is_colder_than_the_bath():
+    """The end temperature and property shift follow T(t) itself, also for T_inf != T0."""
+    kw = dict(T0_C=22.0, T_inf_C=18.0)
+    rep = th.temperature_rise_report(0.5, 2.0, 1.0, 1.0, **kw)
+    exact = th.lumped_parameters(0.5, 2.0, 1.0, **kw).T_analytic(3600.0)
+    assert exact < 22.0
+    assert rep["T_end_C"] == pytest.approx(exact, rel=1e-12)
+    assert rep["dT_end_rk4_K"] == pytest.approx(rep["dT_end_K"], rel=1e-6)
+    assert rep["kappa_rel_pct"] < 0.0 and rep["D_cu_rel_pct"] < 0.0

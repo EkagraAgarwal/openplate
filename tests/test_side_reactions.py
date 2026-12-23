@@ -36,11 +36,21 @@ def test_her_tafel_slope():
 
 
 def test_her_activity_and_temperature_scaling():
-    """i0 scales with a_H+ = 10^-pH; the slope grows with T."""
+    """At fixed eta the rate carries a_H^(1-alpha); the slope grows with T."""
     i_ph0 = sr.her_current(-0.25, 0.0, T_C, use_transport=False)
     i_ph2 = sr.her_current(-0.25, 2.0, T_C, use_transport=False)
-    assert i_ph0 / i_ph2 == pytest.approx(100.0, rel=1e-9)
+    assert i_ph0 / i_ph2 == pytest.approx(10.0 ** ((1.0 - sr.ALPHA_H) * 2.0), rel=1e-9)
     assert sr.tafel_slope_V(0.5, 40.0) > sr.tafel_slope_V(0.5, 20.0)
+
+
+@pytest.mark.parametrize("alpha", [0.4, 0.5])
+def test_her_is_first_order_in_protons_at_fixed_potential(alpha):
+    """Volmer step H+ + e- -> H_ads: at a fixed ABSOLUTE potential the rate is ~ a_H^1."""
+    E = -0.30
+    i = [sr.her_current(E - sr.her_equilibrium_V(ph, T_C), ph, T_C, alpha=alpha,
+                        use_transport=False) for ph in (0.0, 1.0, 2.0)]
+    assert math.log10(i[1] / i[0]) == pytest.approx(-1.0, abs=2e-3)
+    assert math.log10(i[2] / i[1]) == pytest.approx(-1.0, abs=2e-3)
 
 
 def test_her_series_limits():
@@ -171,13 +181,25 @@ def test_anode_salt_film_forms_above_i_lim():
     off = sr.anode_potential(1.8 * i_lim, T_C=T_C, film=False)
     assert off["film_forms"] and not off["film_applied"] and off["eta_film_V"] == 0.0
     # Tafel slope of the anodic branch
-    j1, j2 = 0.2 * i_lim, 0.4 * i_lim
+    j1, j2 = 0.5, 1.0                    # A/cm2, >> i0 where Butler-Volmer becomes Tafel
     b_meas = (sr.anode_potential(j2, T_C=T_C)["eta_kin_V"]
               - sr.anode_potential(j1, T_C=T_C)["eta_kin_V"]) / math.log10(j2 / j1)
-    assert b_meas == pytest.approx(sr.tafel_slope_V(Bath().alpha_a, T_C), rel=1e-6)
+    assert b_meas == pytest.approx(sr.tafel_slope_V(Bath().alpha_a, T_C), rel=1e-2)
     print(f"anode i_lim = {i_lim * 1e3:.2f} mA/cm2; eta at 1.8 i_lim = "
           f"{hi['eta_V'] * 1e3:.2f} mV (kin {hi['eta_kin_V'] * 1e3:.2f}, "
           f"film {hi['eta_film_V'] * 1e3:.2f})")
+
+
+def test_anode_kinetics_are_positive_and_linear_below_i0():
+    """A dissolving anode always has eta > 0; for j << i0 it is j/(i0 (alpha_a+alpha_c) f)."""
+    b = Bath().at(T_C)
+    f = F / (R_GAS * (T_C + 273.15))
+    etas = [sr.anode_potential(j, T_C=T_C)["eta_kin_V"] for j in (1e-4, 5e-4, 1e-3, 2e-3, 1e-2)]
+    assert etas[0] > 0.0 and all(y > x for x, y in zip(etas, etas[1:]))
+    j = 0.01 * b.i0_cu
+    assert sr.anode_potential(j, T_C=T_C)["eta_kin_V"] == pytest.approx(
+        j / (b.i0_cu * (b.alpha_a + b.alpha_c) * f), rel=0.02)
+    assert sr.anode_potential(0.0, T_C=T_C)["eta_kin_V"] == 0.0
 
 
 def test_anode_eta_increases_with_current():

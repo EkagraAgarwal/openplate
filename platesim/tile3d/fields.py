@@ -366,6 +366,8 @@ class FieldSolver:
         if linear not in ("auto", "direct", "amg", "mg"):
             raise ValueError("linear must be auto, direct, amg or mg")
         self.p = Params(suppressor=False) if params is None else params
+        if self.p.back_reaction:
+            raise ValueError("back_reaction is only implemented in the 2-D trench engine")
         self.ph = derive(self.p, T_C)
         self.T_C = T_C
         self.linear = linear

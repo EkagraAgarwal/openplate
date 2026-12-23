@@ -13,6 +13,7 @@ Cathode: three reductions share one potential E (V vs SHE)
 ----------------------------------------------------------
     Cu2+ + 2e-  -> Cu           i_Cu = i0_Cu 10^(-(E - E_Cu )/b_Cu),  b_Cu = 2.303 RT/(alpha_Cu F)
     H+   +  e-  -> 1/2 H2       i_H  = i0_H  10^(-(E - E_H2 )/b_H ),  b_H  = 2.303 RT/(alpha_H  F)
+                                (i0_H ~ a_H^(1 - alpha_H): first order in a_H at fixed E)
     1/2 O2 + 2H+ + 2e- -> H2O   i_O2 = i_lim,O2                      (transport limited)
 
     i_lim,H  = F   D_H  c_H  / delta                       [FT] Nernst layer, pure diffusion
@@ -31,7 +32,8 @@ is why the measured acid-Cu efficiency is 95-100 % [FT/AB report 06].
 
 Anode: Cu dissolution + optional salt film
 ------------------------------------------
-    Cu -> Cu2+ + 2e-            i_a = i0_a 10^(eta_a/b_a),  b_a = 2.303 RT/(alpha_a F)
+    Cu -> Cu2+ + 2e-            i_a = i0_a [exp(alpha_a f eta) - exp(-alpha_c f eta)], f = F/RT
+                                (Tafel slope b_a = 2.303 RT/(alpha_a F) for j >> i0_a)
     i_lim,anode = 2 F D_Cu (c_sat - c_bulk) / delta        [FT] CuSO4 saturation limit
     c_surf = c_bulk + j delta/(2 F D_Cu)                   [FT] steady 1-D layer
     eta_conc = (RT/(2F)) ln(c_surf/c_bulk), pinned at c_sat
@@ -138,9 +140,11 @@ def her_current(eta_V: float, pH: float, T_C: float = 22.0, i0_H: float = I0_H_R
     """Cathodic H+ reduction current on Cu, A/cm2, kinetic + transport in series.
 
     Tafel branch
-        i_k = i0_H(T) 10^(-pH) 10^(-eta/b),   b = 2.303 RT/(alpha F)
-    with i0_H(T) = i0_H exp[-Ea/R (1/T - 1/295.15)] [J, same Ea as the Cu i0 in Bath] and the
-    a_H+ factor taken as 10^(-pH) (pH is -log10 a_H by definition).
+        i_k = i0_H(T) 10^(-(1 - alpha) pH) 10^(-eta/b),   b = 2.303 RT/(alpha F)
+    with i0_H(T) = i0_H exp[-Ea/R (1/T - 1/295.15)] [J, same Ea as the Cu i0 in Bath] and
+    pH = -log10 a_H.  The exchange current carries a_H^(1 - alpha), not a_H: eta is measured from
+    the actual H+/H2 equilibrium, which itself moves by -0.0592 V/pH and supplies the other
+    a_H^alpha.  Together the rate is first order in a_H+ at a fixed electrode potential [FT].
     Transport limit
         i_lim = F D_H c_H / delta   [FT] (pure diffusion; H+ migration would raise it [J])
     Series (mixed kinetic/transport control)
@@ -155,7 +159,7 @@ def her_current(eta_V: float, pH: float, T_C: float = 22.0, i0_H: float = I0_H_R
     T_K = _T_K(T_C)
     b = tafel_slope_V(alpha, T_C)
     i0 = (float(i0_H) * math.exp(-float(Ea_J_mol) / R_GAS * (1.0 / T_K - 1.0 / 295.15))
-          * 10.0 ** (-float(pH)))
+          * 10.0 ** (-(1.0 - float(alpha)) * float(pH)))
     # 10^(-eta/b) with the exponent clamped so that extreme overpotentials stay finite
     i_k = i0 * math.exp(min(-float(eta_V) / b * math.log(10.0), 700.0))
     if not use_transport:
@@ -343,9 +347,11 @@ def anode_potential(j_anode: float, T_C: float = 22.0, film: bool = False,
                     r_film_ohm_cm2: float = R_FILM_DEFAULT_OHM_CM2,
                     bath: Bath | None = None,
                     use_migration_enhancement: bool = False) -> dict:
-    """Cu dissolution at the anode: Tafel kinetics + concentration/salt-film overpotential.
+    """Cu dissolution at the anode: Butler-Volmer kinetics + concentration/salt-film overpotential.
 
-        eta_kin  = b_a log10(j / i0_a),  b_a = 2.303 RT/(alpha_a F)
+        j = i0_a [exp(alpha_a f eta_kin) - exp(-alpha_c f eta_kin)],  f = F/(RT)     [FT]
+            (-> Tafel b_a log10(j/i0_a), b_a = 2.303 RT/(alpha_a F), for j >> i0_a; Tafel alone
+            would give a NEGATIVE overpotential for a dissolving anode at j < i0_a)
         i_lim    = 2 F D_Cu (c_sat - c_bulk) / delta          [FT, CuSO4 saturation limit]
         c_surf   = c_bulk + j delta / (2 F D_Cu)              [FT, steady 1-D layer]
         eta_conc = (RT/2F) ln(c_surf/c_bulk), pinned at c_sat
@@ -365,7 +371,15 @@ def anode_potential(j_anode: float, T_C: float = 22.0, film: bool = False,
     alpha = b.alpha_a if alpha_a is None else float(alpha_a)
     b_a = tafel_slope_V(alpha, T_C)
     i0 = b.i0_cu if i0_a is None else float(i0_a)
-    eta_kin = b_a * math.log10(max(j, 1e-15) / max(i0, 1e-15))
+    f = F / (R_GAS * _T_K(T_C))
+    if j > 0.0:
+        i0_safe = max(i0, 1e-15)
+        # eta_BV exceeds the Tafel value by at most ln(2)/(alpha_a f) (< 0.1 V)
+        hi = max(math.log(j / i0_safe) / (alpha * f), 0.0) + 0.1 / min(alpha, 1.0)
+        eta_kin = float(brentq(lambda e: math.exp(alpha * f * e) - math.exp(-b.alpha_c * f * e)
+                               - j / i0_safe, 0.0, hi, xtol=1e-15, rtol=1e-13))
+    else:
+        eta_kin = 0.0
 
     c_bulk = b.c_cu * 1e3 if c_bulk_mol_L is None else float(c_bulk_mol_L)   # mol/L
     D = b.D_cu_eff if use_migration_enhancement else b.D_cu

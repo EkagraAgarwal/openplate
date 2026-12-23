@@ -404,7 +404,14 @@ def _uniformity(j: np.ndarray, half_w: float, half_h: float) -> dict:
     SU, SV = np.meshgrid(su, sv)
     edge = (SU >= 0.85) | (SV >= 0.85)
     centre = (SU <= 0.40) & (SV <= 0.40)
-    j_mean = float(j.mean())
+    # trapezoid weights: the grid includes the edges, whose nodes own half a cell (corners a
+    # quarter); a plain mean over-weights the current-crowded rim by ~2 %
+    wx, wz = np.ones(nx), np.ones(nz)
+    wx[[0, -1]] = wz[[0, -1]] = 0.5
+    W = np.outer(wz, wx)
+    W /= W.sum()
+    j_mean = float((W * j).sum())
+    j_std = float(np.sqrt((W * (j - j_mean) ** 2).sum()))
     j_edge = float(j[edge].mean()) if np.any(edge) else np.nan
     j_centre = float(j[centre].mean()) if np.any(centre) else np.nan
     corners = (SU >= 0.80) & (SV >= 0.80)
@@ -417,7 +424,7 @@ def _uniformity(j: np.ndarray, half_w: float, half_h: float) -> dict:
         "j_mean": j_mean,
         "j_max": float(j.max()),
         "j_min": float(j.min()),
-        "std_over_mean": float(j.std() / j_mean) if j_mean else float("nan"),
+        "std_over_mean": float(j_std / j_mean) if j_mean else float("nan"),
         "edge_center_ratio": float(j_edge / j_centre) if j_centre else float("nan"),
         "corner_LR_ratio": float(j_left / j_right) if j_right else float("nan"),
         "corner_LR_grad_pct": float(100.0 * (j_left - j_right) / j_mean) if j_mean else float("nan"),
@@ -1006,6 +1013,17 @@ class MarchResult:
         return d
 
 
+def deposit_sheet_resistance(seed_R_sq0: float, dep_um, rho_cu_ohm_cm: float = 1.7e-6):
+    """Sheet resistance (ohm/sq) of a seed with plated copper on top.
+
+    The two layers conduct in parallel, 1/R_s = 1/R_seed + t_dep/rho_cu.  Only the MEASURED seed
+    sheet resistance enters: it already contains the thin-film (surface and grain-boundary
+    scattering) resistivity of the seed, which the micrometre-thick deposit does not share.
+    """
+    t_eq_um = float(rho_cu_ohm_cm) * 1e4 / float(seed_R_sq0)      # bulk-Cu equivalent of the seed
+    return float(seed_R_sq0) * t_eq_um / (t_eq_um + np.maximum(dep_um, 0.0))
+
+
 def march_cell(geom: CellGeometry, bath: Bath, I_total_A: float, hours: float,
                n_stages: int = 6, seed_R_sq0: float | None = 0.05,
                seed_t_um: float | None = None, rho_cu_ohm_cm: float = 1.7e-6,
@@ -1019,11 +1037,11 @@ def march_cell(geom: CellGeometry, bath: Bath, I_total_A: float, hours: float,
     The run is split into `n_stages` equal galvanostatic stages.  At every stage the
     local sheet resistance is rebuilt from the accumulated local deposit,
 
-        R_s(x) = seed_R_sq0 * t_seed / (t_seed + t_dep(x))      [ohm/sq]
-        t_seed = rho_cu_ohm_cm / seed_R_sq0   (unless seed_t_um is given)
+        1/R_s(x) = 1/seed_R_sq0 + t_dep(x)/rho_cu_ohm_cm        [ohm/sq]
 
-    i.e. the bulk form R_s = rho/(t_seed + t_dep) with the measured seed sheet
-    resistance setting the seed thickness, so the edge build-up that evolves over
+    i.e. seed and deposit conduct in parallel (`deposit_sheet_resistance`).  `seed_t_um`
+    is the physical seed thickness, reported only: a thin seed is more resistive than bulk
+    copper and the deposit must not inherit that resistivity.  So the edge build-up that evolves over
     the run feeds back into the terminal effect.  The cell is then solved with that
     R_s map (`solve_cell(seed_R_sq=<map>)`, plus the F3 pulse-reverse duty average
     when `pr` is given) and the deposit is advanced with Faraday from the local NET
@@ -1069,7 +1087,7 @@ def march_cell(geom: CellGeometry, bath: Bath, I_total_A: float, hours: float,
         if seed_R_sq0 is None:
             R_map = None
         else:
-            R_map = float(seed_R_sq0) * t_seed_um / (t_seed_um + np.maximum(dep, 0.0))
+            R_map = deposit_sheet_resistance(seed_R_sq0, dep, rho_cu_ohm_cm)
         if progress:
             progress(0.05 + 0.9 * (k - 1) / n_stages,
                      f"F4 stage {k}/{n_stages}: R_s "
@@ -1115,7 +1133,7 @@ def march_cell(geom: CellGeometry, bath: Bath, I_total_A: float, hours: float,
         x_cm=x_cm, z_cm=z_cm, hours=hours, n_stages=n_stages, stages=stages,
         thickness_um=dep, j_mA_cm2=np.asarray(stages[-1].j_mA_cm2, float),
         R_s_ohm_sq=None if seed_R_sq0 is None else
-        float(seed_R_sq0) * t_seed_um / (t_seed_um + np.maximum(dep, 0.0)),
+        deposit_sheet_resistance(seed_R_sq0, dep, rho_cu_ohm_cm),
         seed_R_sq0=seed_R_sq0, seed_t_um=t_seed_um,
         rho_cu_ohm_cm=float(rho_cu_ohm_cm), pr=(None if pr is None else dict(pr)),
         mass_g=mass_g, mass_faraday_g=mass_faraday_g,
